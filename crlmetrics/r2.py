@@ -32,7 +32,7 @@ class R2Score:
         mode="mlp",
         device=None,
         hidden_dim=100,
-        lr=0.001,
+        lr=0.005,
         batch_size=2048,
         patience=8,
         tol=1e-4,
@@ -163,14 +163,14 @@ class R2Score:
 
             bs = min(self.batch_size, N)
             num_batches = (N + bs - 1) // bs
-            X_3d = X.T.unsqueeze(-1)
-            Y_3d = Y.unsqueeze(0)
+            X_3d = X.T.unsqueeze(-1).contiguous()
+            Y_3d = Y.unsqueeze(0).contiguous()
 
             prev_loss = float("inf")
             no_change = 0
 
             for _ in range(self.max_iter):
-                epoch_loss = 0.0
+                epoch_loss_t = torch.zeros((), device=self.device)
                 for b in range(num_batches):
                     s, e = b * bs, (b + 1) * bs
                     xb_cols = X_3d[:, s:e, :]
@@ -180,19 +180,19 @@ class R2Score:
 
                     h_cols = torch.relu(torch.bmm(xb_cols, W1_cols) + b1_cols)
                     pred_cols = torch.bmm(h_cols, W2_cols) + b2_cols
-                    loss_cols = torch.mean((pred_cols - yb_cols) ** 2)
+                    loss_cols = (pred_cols - yb_cols).square().mean()
 
                     h_full = torch.relu(xb_full @ W1_full + b1_full)
                     pred_full = h_full @ W2_full + b2_full
-                    loss_full = torch.mean((pred_full - yb_full) ** 2)
+                    loss_full = (pred_full - yb_full).square().mean()
 
                     loss = loss_cols + loss_full
-                    opt.zero_grad()
+                    opt.zero_grad(set_to_none=True)
                     loss.backward()
                     opt.step()
-                    epoch_loss += loss.item()
+                    epoch_loss_t += loss.detach()
 
-                epoch_loss /= num_batches
+                epoch_loss = epoch_loss_t.item() / num_batches
                 if prev_loss - epoch_loss < self.tol:
                     no_change += 1
                     if no_change >= self.patience:

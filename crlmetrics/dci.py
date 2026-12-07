@@ -18,6 +18,9 @@ Based on "A Framework for the Quantitative Evaluation of Disentangled
 Representations" (https://openreview.net/forum?id=By-7dz-AZ).
 """
 
+import os
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import scipy.stats
 from sklearn import ensemble, model_selection
@@ -45,18 +48,34 @@ def compute_importance_gbt(x_train, y_train, x_test, y_test, factor_types):
     num_factors = y_train.shape[0]
     assert num_factors == len(factor_types)
     num_codes = x_train.shape[0]
-    importance_matrix = np.zeros(shape=[num_codes, num_factors], dtype=np.float64)
-    train_loss = []
-    test_loss = []
-    for i in range(num_factors):
+    x_train_t = np.ascontiguousarray(x_train.T)
+    x_test_t = np.ascontiguousarray(x_test.T)
+
+    def _fit_factor(i):
         if factor_types[i] == "discrete":
             model = ensemble.GradientBoostingClassifier()
         else:
             model = ensemble.GradientBoostingRegressor()
-        model.fit(x_train.T, y_train[i, :])
-        importance_matrix[:, i] = np.abs(model.feature_importances_)
-        train_loss.append(np.mean(model.predict(x_train.T) == y_train[i, :]))
-        test_loss.append(np.mean(model.predict(x_test.T) == y_test[i, :]))
+        model.fit(x_train_t, y_train[i, :])
+        imp = np.abs(model.feature_importances_)
+        tr_acc = np.mean(model.predict(x_train_t) == y_train[i, :])
+        te_acc = np.mean(model.predict(x_test_t) == y_test[i, :])
+        return imp, tr_acc, te_acc
+
+    workers = min(num_factors, os.cpu_count() or 1)
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            results = list(executor.map(_fit_factor, range(num_factors)))
+    else:
+        results = [_fit_factor(i) for i in range(num_factors)]
+
+    importance_matrix = np.zeros(shape=[num_codes, num_factors], dtype=np.float64)
+    train_loss = []
+    test_loss = []
+    for i, (imp, tr_acc, te_acc) in enumerate(results):
+        importance_matrix[:, i] = imp
+        train_loss.append(tr_acc)
+        test_loss.append(te_acc)
     return importance_matrix, np.mean(train_loss), np.mean(test_loss)
 
 
